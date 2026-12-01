@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
+#import <ImageIO/ImageIO.h>
 #import <Quartz/Quartz.h>
 
 #define FM NSFileManager.defaultManager
@@ -148,6 +149,12 @@ static NSTextField *label(NSString *s) { return [NSTextField labelWithString:s];
 @implementation Controller {
     EventHotKeyRef keys[9];
     EventHandlerRef handler;
+    NSUInteger readingStart;
+    NSMutableArray<NSNumber*> *readingHistory;
+    NSPanel *reader;
+    NSTextView *readingView;
+    NSButton *previousPage, *nextPage;
+    NSString *readingBody, *readingDir;
 }
 -(void)applicationDidFinishLaunching:(NSNotification*)n {
     _current=-1; NSString *support=[FM URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject.path;
@@ -233,6 +240,7 @@ static NSTextField *label(NSString *s) { return [NSTextField labelWithString:s];
 }
 -(void)newNote { [self makeRoom:^(int i){ [self openSlot:i]; }]; }
 -(void)openSlot:(int)i {
+    if(reader)[self closeReader];
     if(![self save]) return; _choosing=NO; _pending=nil;
     @try { if(![_db note:i]) [_db create:i]; [self editor:i]; [self show]; } @catch(NSException *e){alert(e.reason);}
 }
@@ -261,7 +269,65 @@ static NSTextField *label(NSString *s) { return [NSTextField labelWithString:s];
 }
 -(void)readMarkdown {
     if(![self save]) return;
-    NSURL *u=[NSURL fileURLWithPath:join([_db dir:[_db note:_current]],@"note.md")]; [self quickLook:u];
+    readingBody=[_writer.string copy]; readingDir=[_db dir:[_db note:_current]];
+    readingStart=0; readingHistory=[NSMutableArray new];
+    reader=[[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,680,510) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
+    reader.title=_heading.stringValue.length?_heading.stringValue:@"阅读笔记";
+    NSStackView *layout=stack(YES); reader.contentView=layout; layout.edgeInsets=NSEdgeInsetsMake(14,16,14,16);
+    NSScrollView *scroll=[NSScrollView new]; scroll.hasVerticalScroller=YES;
+    readingView=[[NSTextView alloc] initWithFrame:NSMakeRect(0,0,610,100)];
+    readingView.editable=NO; readingView.delegate=self; readingView.autoresizingMask=NSViewWidthSizable; readingView.textContainer.widthTracksTextView=YES;
+    [layout addArrangedSubview:scroll]; [scroll.widthAnchor constraintEqualToAnchor:layout.widthAnchor constant:-32].active=YES; scroll.documentView=readingView;
+    NSStackView *toolbar=stack(NO); previousPage=[self button:@"上一页" action:@selector(previousReadingPage)]; nextPage=[self button:@"下一页" action:@selector(nextReadingPage)];
+    for(NSButton *b in @[previousPage,nextPage,[self button:@"完成" action:@selector(closeReader)]]) [toolbar addArrangedSubview:b];
+    [layout addArrangedSubview:toolbar]; [self renderPage]; [_window beginSheet:reader completionHandler:nil];
+}
+-(void)closeReader { [_window endSheet:reader]; reader=nil; readingView=nil; readingBody=nil; readingDir=nil; readingHistory=nil; }
+-(NSUInteger)pageEnd {
+    NSUInteger length=MIN((NSUInteger)12000,readingBody.length-readingStart);
+    if(readingStart+length==readingBody.length)return readingBody.length;
+    NSRange newline=[readingBody rangeOfString:@"\n" options:NSBackwardsSearch range:NSMakeRange(readingStart,length)];
+    if(newline.location!=NSNotFound)return NSMaxRange(newline);
+    return NSMaxRange([readingBody rangeOfComposedCharacterSequenceAtIndex:readingStart+length-1]);
+}
+-(void)previousReadingPage { if(!readingHistory.count)return; readingStart=readingHistory.lastObject.unsignedIntegerValue; [readingHistory removeLastObject]; [self renderPage]; }
+-(void)nextReadingPage { NSUInteger end=[self pageEnd]; if(end>=readingBody.length)return; [readingHistory addObject:@(readingStart)]; readingStart=end; [self renderPage]; }
+-(void)renderPage {
+    NSUInteger end=[self pageEnd]; NSString *chunk=[readingBody substringWithRange:NSMakeRange(readingStart,end-readingStart)];
+    NSMutableAttributedString *page=[NSMutableAttributedString new];
+    NSURL *base=[NSURL fileURLWithPath:readingDir isDirectory:YES]; __block NSUInteger thumbs=0;
+    [chunk enumerateLinesUsingBlock:^(NSString *line, BOOL *stop){
+        NSString *content=line; NSUInteger level=0;
+        while(level<line.length && level<6 && [line characterAtIndex:level]=='#')level++;
+        if(level && level<line.length && [line characterAtIndex:level]==' ')content=[line substringFromIndex:level+1]; else level=0;
+        for(NSArray *pair in @[@[@"- [ ] ",@"☐ "],@[@"- [x] ",@"☑ "],@[@"- ",@"• "],@[@"* ",@"• "]]) if([content hasPrefix:pair[0]]){content=[pair[1] stringByAppendingString:[content substringFromIndex:[pair[0] length]]];break;}
+        NSRange marker=[content rangeOfString:@"](assets/"]; BOOL asset=marker.location!=NSNotFound && [content hasSuffix:@")"] && ([content hasPrefix:@"!["] || [content hasPrefix:@"["]);
+        if(asset){
+            NSUInteger start=NSMaxRange(marker); NSString *name=[[content substringWithRange:NSMakeRange(start,content.length-start-1)] stringByRemovingPercentEncoding];
+            if(name.length && [name isEqual:name.lastPathComponent] && ![name isEqual:@".."] && ![name isEqual:@"."]){
+                NSURL *file=[NSURL fileURLWithPath:join(join(self->readingDir,@"assets"),name)];
+                if([content hasPrefix:@"!["] && thumbs<6){
+                    CGImageSourceRef src=CGImageSourceCreateWithURL((__bridge CFURLRef)file,NULL);
+                    CGImageRef cg=src?CGImageSourceCreateThumbnailAtIndex(src,0,(__bridge CFDictionaryRef)@{(__bridge NSString*)kCGImageSourceCreateThumbnailFromImageAlways:@YES,(__bridge NSString*)kCGImageSourceCreateThumbnailWithTransform:@YES,(__bridge NSString*)kCGImageSourceThumbnailMaxPixelSize:@600}):NULL;
+                    if(cg){ NSTextAttachment *att=[NSTextAttachment new]; att.image=[[NSImage alloc] initWithCGImage:cg size:NSZeroSize]; CGFloat scale=MIN(1,MIN(450./CGImageGetWidth(cg),220./CGImageGetHeight(cg))); att.bounds=NSMakeRect(0,0,CGImageGetWidth(cg)*scale,CGImageGetHeight(cg)*scale);
+                        [page appendAttributedString:[NSAttributedString attributedStringWithAttachment:att]]; [page appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n"]]; CGImageRelease(cg); thumbs++; }
+                    if(src)CFRelease(src);
+                }
+                [page appendAttributedString:[[NSAttributedString alloc] initWithString:[name stringByAppendingString:@"\n"] attributes:@{NSLinkAttributeName:file}]]; return;
+            }
+        }
+        NSAttributedString *parsed=[[NSAttributedString alloc] initWithMarkdownString:content options:nil baseURL:base error:nil];
+        NSMutableAttributedString *row=parsed?[parsed mutableCopy]:[[NSMutableAttributedString alloc] initWithString:content];
+        if(level)[row addAttribute:NSFontAttributeName value:[NSFont boldSystemFontOfSize:MAX(16,26-(int)level*2)] range:NSMakeRange(0,row.length)];
+        [page appendAttributedString:row]; [page appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n"]];
+    }];
+    [readingView.textStorage setAttributedString:page]; [readingView scrollRangeToVisible:NSMakeRange(0,0)]; previousPage.enabled=readingHistory.count>0; nextPage.enabled=end<readingBody.length;
+}
+-(BOOL)textView:(NSTextView*)view clickedOnLink:(id)link atIndex:(NSUInteger)index {
+    NSURL *u=[link isKindOfClass:NSURL.class]?link:[NSURL URLWithString:[link description]];
+    if(u.isFileURL){NSString *assets=[join(readingDir,@"assets") stringByStandardizingPath]; if([u.path.stringByStandardizingPath.stringByDeletingLastPathComponent isEqual:assets]) [self quickLook:u];}
+    else if([@[@"http",@"https",@"mailto"] containsObject:u.scheme.lowercaseString]) [NSWorkspace.sharedWorkspace openURL:u];
+    return YES;
 }
 -(void)quickLook:(NSURL*)u { _previewURL=u; QLPreviewPanel *p=[QLPreviewPanel sharedPreviewPanel]; p.dataSource=self; p.delegate=self; [p reloadData]; [p makeKeyAndOrderFront:nil]; }
 -(NSInteger)numberOfPreviewItemsInPreviewPanel:(QLPreviewPanel*)p { return _previewURL?1:0; }
