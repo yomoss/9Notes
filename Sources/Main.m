@@ -282,7 +282,7 @@ static NSTextField *label(NSString *s) { return [NSTextField labelWithString:s];
     for(NSButton *b in @[previousPage,nextPage,[self button:@"完成" action:@selector(closeReader)]]) [toolbar addArrangedSubview:b];
     [layout addArrangedSubview:toolbar]; [self renderPage]; [_window beginSheet:reader completionHandler:nil];
 }
--(void)closeReader { [_window endSheet:reader]; reader=nil; readingView=nil; readingBody=nil; readingDir=nil; readingHistory=nil; }
+-(void)closeReader { [_window endSheet:reader]; [reader orderOut:nil]; reader=nil; readingView=nil; readingBody=nil; readingDir=nil; readingHistory=nil; }
 -(NSUInteger)pageEnd {
     NSUInteger length=MIN((NSUInteger)12000,readingBody.length-readingStart);
     if(readingStart+length==readingBody.length)return readingBody.length;
@@ -481,6 +481,21 @@ static NSTextField *label(NSString *s) { return [NSTextField labelWithString:s];
         if(ask(@"合并这份备份？",[NSString stringWithFormat:@"共 %lu 条，将依次导入。满九条时可选择迁出或删除；取消会保留此前已导入的条目。",(unsigned long)entries.count],@[@"导入",@"取消"])==0) [self importEntries:entries index:0 base:base];
     } @catch(NSException *e){alert(e.reason);}
 }
+-(int)testEditorAt:(Store*)store {
+    self.db=store; _current=-1;
+    _window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,900,650) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    [self board]; [_window.contentView layoutSubtreeIfNeeded]; [self editor:0];
+    _heading.stringValue=@"图文测试"; NSString *line=@"# 计划\n- [ ] **核对** [链接](https://example.com)\n";
+    NSMutableString *body=[NSMutableString new]; for(int i=0;i<9000;i++) [body appendString:line];
+    _writer.string=body; [self changed]; if(![self save])return 10;
+    [self readMarkdown]; if(!nextPage.enabled || ![readingView.string containsString:@"计划"])return 11;
+    [self nextReadingPage]; if(!previousPage.enabled)return 12; [self previousReadingPage]; [self closeReader];
+    NSURL *file=[NSURL fileURLWithPath:join(store.root,@"示例.txt")]; writeText(@"附件",file.path); _writer.selectedRange=NSMakeRange(_writer.string.length,0);
+    [self addFiles:@[file]]; NSString *dir=[store dir:[store note:0]];
+    if(![readText(join(dir,@"note.md")) containsString:@"](assets/"] || ![FM fileExistsAtPath:join(dir,@"assets/示例.txt")])return 13;
+    [self home]; if(_writer || _current!=-1)return 14;
+    [self newNote]; if(!_choosing || [store freeSlot]!=-1)return 15; [self home]; return 0;
+}
 @end
 static int selfTest(void) {
     NSString *root=join(NSTemporaryDirectory(),uuid());
@@ -488,6 +503,7 @@ static int selfTest(void) {
         Store *s=[[Store alloc] initAt:root]; for(int i=0;i<9;i++) [s create:i]; if([s freeSlot]!=-1) return 1;
         BOOL rejected=NO; @try{ [s create:3]; } @catch(NSException *e){rejected=YES;} if(!rejected)return 2;
         Store *other=[[Store alloc] initAt:root]; if([other freeSlot]!=-1)return 3;
+        [NSApplication sharedApplication]; int result=[[Controller new] testEditorAt:other]; if(result)return result;
         NSDictionary *n=[other note:4]; [other transaction:^{other.slots[4]=@""; [other.trash addObject:@{@"note":n,@"slot":@4,@"expires":NSDate.distantPast}];}]; [other purge]; if(other.trash.count || [FM fileExistsAtPath:[other dir:n]])return 4;
         return [other freeSlot]==4?0:5;
     } @finally { [FM removeItemAtPath:root error:nil]; }

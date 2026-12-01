@@ -3,10 +3,11 @@ on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: macos-15
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - run: scripts/build.sh
-      - run: build/九条.app/Contents/MacOS/NineNotes --self-test
+      - run: /usr/bin/time -l build/九条.app/Contents/MacOS/NineNotes --self-test
       - uses: actions/upload-artifact@v4
         with:
           name: 9Notes-universal
