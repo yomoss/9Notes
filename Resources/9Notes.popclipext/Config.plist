@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Extension Identifier</key><string>com.yomoss.9notes.collect</string><key>Extension Name</key><string>九条</string><key>Actions</key><array><dict><key>Title</key><string>收集到九条</string><key>Shell Script File</key><string>collect.sh</string></dict></array></dict></plist>
